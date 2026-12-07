@@ -1,0 +1,63 @@
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: review-classifier
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:h2:file:./data/reviews;DB_CLOSE_ON_EXIT=FALSE}
+    driver-class-name: ${SPRING_DATASOURCE_DRIVER:org.h2.Driver}
+    username: ${SPRING_DATASOURCE_USERNAME:sa}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  sql:
+    init:
+      mode: always
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+review:
+  model:
+    type: ${REVIEW_MODEL_TYPE:demo}
+    path: ${MODEL_PATH:./models/sentiment_v1.bin}
+    version: ${MODEL_VERSION:sentiment_v1}
+    positive-threshold: ${SENTIMENT_THRESHOLD:0.0}
+    demo-weights:
+      "[хороший]": 2.0
+      "[отличное]": 2.0
+      "[отличный]": 2.0
+      "[понравился]": 1.8
+      "[рекомендую]": 1.5
+      "[быстро]": 0.8
+      "[ужасный]": -2.0
+      "[ужасно]": -2.0
+      "[брак]": -2.5
+      "[браком]": -2.5
+      "[сломался]": -2.0
+      "[плохой]": -1.5
+      "[проблема]": -1.0
+      "[задержка]": -1.0
+      "[не]": -0.4
+  critical:
+    max-rating: ${CRITICAL_MAX_RATING:2}
+  quality:
+    service-url: ${QUALITY_SERVICE_URL:}
+    dispatch-interval-ms: ${QUALITY_DISPATCH_INTERVAL_MS:2000}
+    batch-size: ${QUALITY_BATCH_SIZE:20}
+    max-attempts: ${QUALITY_MAX_ATTEMPTS:10}
+    sla-minutes: ${QUALITY_SLA_MINUTES:15}
+    request-timeout-ms: ${QUALITY_REQUEST_TIMEOUT_MS:3000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    root: INFO
+    com.example.reviewclassifier: INFO

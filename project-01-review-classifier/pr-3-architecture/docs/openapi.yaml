@@ -1,0 +1,343 @@
+openapi: 3.0.3
+info:
+  title: Review Processing API
+  version: 1.0.0
+  description: >
+    API сервиса автоматической обработки отзывов интернет-магазина.
+    Сервис определяет тональность, критичность по рейтингу и сохраняет
+    событие для асинхронной маршрутизации критического отзыва в службу качества.
+servers:
+  - url: https://reviews-api.example.internal
+    description: Пример адреса внутреннего production-контура
+tags:
+  - name: Reviews
+    description: Приём и получение статуса обработки отзывов
+paths:
+  /api/v1/reviews:
+    post:
+      tags:
+        - Reviews
+      operationId: submitReview
+      summary: Принять отзыв на обработку
+      description: >
+        Принимает отзыв, проверяет входные данные, определяет тональность и
+        критичность, сохраняет результат. Для критического отзыва событие
+        доставки фиксируется в Transactional Outbox в той же транзакции,
+        что и результат обработки. Ответ 202 возвращается после durable commit.
+        Повтор того же reviewId с тем же содержимым идемпотентен.
+        Повтор того же reviewId с другим содержимым возвращает 409.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: header
+          name: X-Correlation-ID
+          required: false
+          description: Идентификатор корреляции запроса; если отсутствует, создаётся сервисом.
+          schema:
+            type: string
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewSubmission'
+            examples:
+              criticalReview:
+                summary: Критический отзыв
+                value:
+                  reviewId: "review-2026-0001842"
+                  text: "Товар пришёл с повреждением, упаковка была вскрыта."
+                  rating: 1
+                  receivedAt: "2026-12-07T10:15:00Z"
+              nonCriticalReview:
+                summary: Некритический отзыв
+                value:
+                  reviewId: "review-2026-0001843"
+                  text: "Хорошее качество, доставка без задержек."
+                  rating: 5
+                  receivedAt: "2026-12-07T10:16:00Z"
+      responses:
+        '200':
+          description: Отзыв обработан; маршрутизация не требуется (NOT_CRITICAL).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewResult'
+              example:
+                reviewId: "review-2026-0001843"
+                status: "PROCESSED"
+                sentiment: "positive"
+                criticality: "NOT_CRITICAL"
+                routingStatus: "NOT_REQUIRED"
+                modelVersion: "sentiment_v1"
+                receivedAt: "2026-12-07T10:16:00Z"
+                processedAt: "2026-12-07T10:16:01Z"
+                traceId: "a7c21d9e3f5b4086"
+        '202':
+          description: Отзыв сохранён; доставка Critical выполняется асинхронно.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewResult'
+              examples:
+                criticalAccepted:
+                  summary: Критический отзыв ожидает подтверждения службы качества
+                  value:
+                    reviewId: "review-2026-0001842"
+                    status: "ROUTING_PENDING"
+                    sentiment: "negative"
+                    criticality: "CRITICAL"
+                    routingStatus: "PENDING"
+                    modelVersion: "sentiment_v1"
+                    receivedAt: "2026-12-07T10:15:00Z"
+                    processedAt: "2026-12-07T10:15:02Z"
+                    traceId: "9f1d8b3c2a7e4f10"
+        '400':
+          description: Некорректный JSON или нарушение правил валидации.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: "VALIDATION_ERROR"
+                message: "Поле rating должно быть целым числом от 1 до 5."
+                traceId: "9f1d8b3c2a7e4f10"
+                details:
+                  - field: "rating"
+                    issue: "must be between 1 and 5"
+        '401':
+          description: Отсутствует или недействителен токен авторизации.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: reviewId уже существует, но содержимое нового запроса отличается.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: "IDEMPOTENCY_CONFLICT"
+                message: "reviewId уже зарегистрирован с другим содержимым."
+                traceId: "9f1d8b3c2a7e4f10"
+        '500':
+          description: Непредвиденная внутренняя ошибка сервиса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: "INTERNAL_ERROR"
+                message: "Не удалось обработать запрос. Используйте traceId для обращения в поддержку."
+                traceId: "9f1d8b3c2a7e4f10"
+        '503':
+          description: ML-компонент или обязательная зависимость временно недоступны.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: "MODEL_UNAVAILABLE"
+                message: "Сервис классификации временно недоступен."
+                traceId: "9f1d8b3c2a7e4f10"
+
+  /api/v1/reviews/{reviewId}:
+    get:
+      tags:
+        - Reviews
+      operationId: getReviewStatus
+      summary: Получить результат и статус обработки отзыва
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: reviewId
+          required: true
+          description: Уникальный идентификатор отзыва во внешней системе.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - in: header
+          name: X-Correlation-ID
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        '200':
+          description: Результат обработки найден.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewResult'
+        '401':
+          description: Отсутствует или недействителен токен авторизации.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Отзыв с указанным reviewId не найден.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: "REVIEW_NOT_FOUND"
+                message: "Отзыв не найден."
+                traceId: "9f1d8b3c2a7e4f10"
+        '500':
+          description: Непредвиденная внутренняя ошибка сервиса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >
+        Сервисная авторизация. Конкретный IAM-провайдер, аудитория токена,
+        сроки действия и ротация секретов согласуются с ИБ.
+
+  schemas:
+    ReviewSubmission:
+      type: object
+      additionalProperties: false
+      required:
+        - reviewId
+        - text
+        - rating
+        - receivedAt
+      properties:
+        reviewId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Уникальный идентификатор отзыва в интернет-магазине.
+          example: "review-2026-0001842"
+        text:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          pattern: '\S'
+          description: >
+            Текст отзыва. Обязателен, не должен состоять только из пробельных
+            символов. Максимум 5000 символов — проектное значение по умолчанию,
+            подлежащее согласованию с владельцем интеграции.
+          example: "Товар пришёл с повреждением, упаковка была вскрыта."
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+          description: Оценка покупателя в звёздах.
+          example: 1
+        receivedAt:
+          type: string
+          format: date-time
+          description: Время поступления отзыва в интернет-магазин, ISO 8601.
+          example: "2026-12-07T10:15:00Z"
+
+    ReviewResult:
+      type: object
+      additionalProperties: false
+      required:
+        - reviewId
+        - status
+        - sentiment
+        - criticality
+        - routingStatus
+        - modelVersion
+        - receivedAt
+        - processedAt
+        - traceId
+      properties:
+        reviewId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        status:
+          type: string
+          enum:
+            - PROCESSED
+            - ROUTING_PENDING
+            - DELIVERED
+            - DELIVERY_FAILED
+        sentiment:
+          type: string
+          enum:
+            - positive
+            - negative
+        criticality:
+          type: string
+          enum:
+            - CRITICAL
+            - NOT_CRITICAL
+        routingStatus:
+          type: string
+          enum:
+            - NOT_REQUIRED
+            - PENDING
+            - DELIVERED
+            - FAILED
+        modelVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: "sentiment_v1"
+        receivedAt:
+          type: string
+          format: date-time
+        processedAt:
+          type: string
+          format: date-time
+        deliveredAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Заполняется после ACK системы службы качества.
+        traceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Идентификатор корреляции для технической диагностики.
+
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - field
+        - issue
+      properties:
+        field:
+          type: string
+        issue:
+          type: string
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+        - traceId
+      properties:
+        code:
+          type: string
+          example: "VALIDATION_ERROR"
+        message:
+          type: string
+          description: Безопасное сообщение без исходного текста отзыва и персональных данных.
+        traceId:
+          type: string
+          description: Идентификатор для поиска технической записи в защищённом журнале.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/ErrorDetail'
